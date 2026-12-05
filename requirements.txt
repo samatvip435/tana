@@ -1,0 +1,2 @@
+Set-Location "c:\Users\user\Desktop\TANA chatbot"
+& 'C:\Users\user\AppData\Local\Python\pythoncore-3.15-64\python.exe' -m pip freeze > requirements.txt
