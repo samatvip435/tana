@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TANA AI</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <h2>TANA AI</h2>
+  <div id="chat-box"></div>
+
+  <form id="chat-form">
+    <input
+      type="text"
+      id="user-input"
+      placeholder="Ask TANA anything..."
+      autocomplete="off"
+      required
+    />
+    <button type="submit" id="send-btn">Send</button>
+  </form>
+
+  <script>
+    const chatBox = document.getElementById("chat-box");
+    const form = document.getElementById("chat-form");
+    const input = document.getElementById("user-input");
+    const sendBtn = document.getElementById("send-btn");
+
+    function addMessage(text, sender) {
+      const div = document.createElement("div");
+      div.className = `msg ${sender}`;
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+
+      addMessage(message, "user");
+      input.value = "";
+      sendBtn.disabled = true;
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message }),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          addMessage(data.detail || "Something went wrong.", "ai");
+        } else {
+          addMessage(data.reply, "ai");
+        }
+      } catch (err) {
+        addMessage("Network error talking to the server.", "ai");
+      } finally {
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    });
+  </script>
+</body>
+</html>
