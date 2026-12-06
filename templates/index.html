@@ -4,45 +4,105 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TANA AI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <h2>TANA AI</h2>
-  <div id="chat-box"></div>
+  <div class="app">
+    <header class="top">
+      <span class="dot" aria-hidden="true"></span>
+      <h1>TANA AI</h1>
+    </header>
 
-  <form id="chat-form">
-    <input
-      type="text"
-      id="user-input"
-      placeholder="Ask TANA anything..."
-      autocomplete="off"
-      required
-    />
-    <button type="submit" id="send-btn">Send</button>
-  </form>
+    <main id="chat-box" aria-live="polite">
+      <div id="empty" class="empty">
+        <p class="empty-title">How can I help?</p>
+        <p class="empty-sub">Ask TANA anything to get started.</p>
+      </div>
+    </main>
+
+    <form id="chat-form">
+      <div class="composer">
+        <input
+          type="text"
+          id="user-input"
+          placeholder="Ask TANA anything..."
+          autocomplete="off"
+          required
+        />
+        <button type="submit" id="send-btn" aria-label="Send message" disabled>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </div>
+    </form>
+  </div>
 
   <script>
     const chatBox = document.getElementById("chat-box");
     const form = document.getElementById("chat-form");
     const input = document.getElementById("user-input");
     const sendBtn = document.getElementById("send-btn");
+    const empty = document.getElementById("empty");
 
-    function addMessage(text, sender) {
+    let busy = false;
+
+    function scrollToBottom() {
+      chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: "smooth" });
+    }
+
+    function hideEmpty() {
+      if (!empty || empty.classList.contains("gone")) return;
+      empty.classList.add("gone");
+      setTimeout(() => empty.remove(), 300);
+    }
+
+    function addMessage(text, sender, isError = false) {
+      hideEmpty();
       const div = document.createElement("div");
-      div.className = `msg ${sender}`;
+      div.className = `msg ${sender}${isError ? " error" : ""}`;
       div.textContent = text;
       chatBox.appendChild(div);
-      chatBox.scrollTop = chatBox.scrollHeight;
+      scrollToBottom();
+      return div;
     }
+
+    function showTyping() {
+      const div = document.createElement("div");
+      div.className = "msg ai typing";
+      div.setAttribute("aria-label", "TANA is typing");
+      div.innerHTML = "<span></span><span></span><span></span>";
+      chatBox.appendChild(div);
+      scrollToBottom();
+      return div;
+    }
+
+    function removeTyping(el) {
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 180);
+    }
+
+    function updateSendState() {
+      sendBtn.disabled = busy || !input.value.trim();
+    }
+
+    input.addEventListener("input", updateSendState);
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const message = input.value.trim();
-      if (!message) return;
+      if (!message || busy) return;
 
       addMessage(message, "user");
       input.value = "";
-      sendBtn.disabled = true;
+      busy = true;
+      updateSendState();
+
+      const typing = showTyping();
 
       try {
         const res = await fetch("/chat", {
@@ -51,16 +111,19 @@
           body: JSON.stringify({ message }),
         });
         const data = await res.json();
+        removeTyping(typing);
 
         if (!res.ok) {
-          addMessage(data.detail || "Something went wrong.", "ai");
+          addMessage(data.detail || "Something went wrong.", "ai", true);
         } else {
           addMessage(data.reply, "ai");
         }
       } catch (err) {
-        addMessage("Network error talking to the server.", "ai");
+        removeTyping(typing);
+        addMessage("Can't reach the server. Check your connection and try again.", "ai", true);
       } finally {
-        sendBtn.disabled = false;
+        busy = false;
+        updateSendState();
         input.focus();
       }
     });
