@@ -10,66 +10,267 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="app">
-    <header class="top">
-      <span class="dot" aria-hidden="true"></span>
-      <h1>TANA AI</h1>
-    </header>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <button type="button" id="new-chat" class="new-chat">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        New chat
+      </button>
+      <nav id="chat-list" class="chat-list" aria-label="Chat history"></nav>
+    </aside>
+    <div class="scrim" id="scrim"></div>
 
-    <main id="chat-box" aria-live="polite">
-      <div id="empty" class="empty">
-        <p class="empty-title">How can I help?</p>
-        <p class="empty-sub">Ask TANA anything to get started.</p>
-      </div>
-    </main>
-
-    <form id="chat-form">
-      <div class="composer">
-        <input
-          type="text"
-          id="user-input"
-          placeholder="Ask TANA anything..."
-          autocomplete="off"
-          required
-        />
-        <button type="submit" id="send-btn" aria-label="Send message" disabled>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 19V5M5 12l7-7 7 7" />
-          </svg>
+    <div class="app">
+      <header class="top">
+        <button type="button" id="menu-btn" class="menu-btn" aria-label="Open chats">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
         </button>
-      </div>
-    </form>
+        <span class="dot" aria-hidden="true"></span>
+        <h1>TANA AI</h1>
+      </header>
+
+      <main id="chat-box" aria-live="polite"></main>
+
+      <form id="chat-form">
+        <div id="tray" class="tray" hidden></div>
+        <div class="composer">
+          <button type="button" id="attach-btn" class="attach" aria-label="Attach files">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" />
+            </svg>
+          </button>
+          <input type="file" id="file-input" multiple hidden accept="image/*,audio/*,text/*,application/pdf,.md,.py,.js,.csv" />
+          <input type="text" id="user-input" placeholder="Ask TANA anything..." autocomplete="off" />
+          <button type="submit" id="send-btn" aria-label="Send message" disabled>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          </button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script>
-    const chatBox = document.getElementById("chat-box");
-    const form = document.getElementById("chat-form");
-    const input = document.getElementById("user-input");
-    const sendBtn = document.getElementById("send-btn");
-    const empty = document.getElementById("empty");
+    const $ = (id) => document.getElementById(id);
+    const chatBox = $("chat-box"), form = $("chat-form"), input = $("user-input");
+    const sendBtn = $("send-btn"), attachBtn = $("attach-btn"), fileInput = $("file-input");
+    const tray = $("tray"), list = $("chat-list"), sidebar = $("sidebar"), scrim = $("scrim");
 
-    let busy = false;
+    const MAX_FILES = 3, MAX_FILE_BYTES = 8 * 1024 * 1024, MAX_CHATS = 50;
+    const KEY = "tana.chats.v1";
 
-    function scrollToBottom() {
-      chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: "smooth" });
+    let busy = false, files = [], addedId = null;
+
+    /* ---------- Storage (this browser only) ---------- */
+    function load() {
+      try {
+        const s = JSON.parse(localStorage.getItem(KEY));
+        if (s && Array.isArray(s.chats)) return s;
+      } catch (e) {}
+      return { chats: [], activeId: null };
+    }
+    let state = load();
+    function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+    const active = () => state.chats.find((c) => c.id === state.activeId);
+
+    function createChat() {
+      const chat = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        title: "New chat",
+        renamed: false,
+        updated: Date.now(),
+        messages: [],
+      };
+      state.chats.push(chat);
+      state.chats.sort((a, b) => b.updated - a.updated);
+      state.chats = state.chats.slice(0, MAX_CHATS);
+      state.activeId = chat.id;
+      addedId = chat.id;
+      return chat;
+    }
+
+    function historyFor(chat) {
+      return chat.messages.filter((m) => !m.error).slice(-20).map((m) => {
+        let t = m.text || "";
+        if (m.files && m.files.length) t += (t ? "\n" : "") + `(attached: ${m.files.join(", ")})`;
+        return { role: m.role, text: t.slice(0, 8000) };
+      });
+    }
+
+    /* ---------- Sidebar ---------- */
+    function renderList() {
+      list.innerHTML = "";
+      if (!state.chats.length) {
+        list.innerHTML = '<p class="no-chats">Your chats will show up here.</p>';
+        return;
+      }
+      [...state.chats].sort((a, b) => b.updated - a.updated).forEach((c) => {
+        const row = document.createElement("div");
+        row.className = "chat-item" + (c.id === state.activeId ? " active" : "") + (c.id === addedId ? " added" : "");
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+
+        const title = document.createElement("span");
+        title.className = "chat-title";
+        title.textContent = c.title;
+
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "chat-del";
+        del.setAttribute("aria-label", `Delete ${c.title}`);
+        del.textContent = "\u00d7";
+        del.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (!del.classList.contains("armed")) {
+            del.classList.add("armed");
+            del.textContent = "Delete?";
+            setTimeout(() => {
+              if (del.isConnected) { del.classList.remove("armed"); del.textContent = "\u00d7"; }
+            }, 2500);
+            return;
+          }
+          row.classList.add("removing");
+          setTimeout(() => deleteChat(c.id), 200);
+        });
+
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "chat-edit";
+        edit.setAttribute("aria-label", `Rename ${c.title}`);
+        edit.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>';
+        edit.addEventListener("click", (e) => { e.stopPropagation(); startRename(c, title); });
+
+        const open = () => { openChat(c.id); closeDrawer(); };
+        row.addEventListener("click", open);
+        row.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === row) open(); });
+        row.append(title, edit, del);
+        list.appendChild(row);
+      });
+      addedId = null;
+    }
+
+    function deleteChat(id) {
+      state.chats = state.chats.filter((c) => c.id !== id);
+      save();
+      if (state.activeId === id) {
+        state.activeId = null;
+        save();
+        showNoChat();
+      }
+      renderList();
+    }
+
+    function startRename(c, titleEl) {
+      const field = document.createElement("input");
+      field.className = "chat-rename";
+      field.value = c.title;
+      field.maxLength = 40;
+      field.setAttribute("aria-label", "Rename chat");
+      titleEl.replaceWith(field);
+      field.focus();
+      field.select();
+      let done = false;
+      const finish = (commit) => {
+        if (done) return;
+        done = true;
+        const name = field.value.trim();
+        if (commit && name && name !== c.title) { c.title = name; c.renamed = true; save(); }
+        renderList();
+      };
+      field.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") finish(false);
+      });
+      field.addEventListener("click", (e) => e.stopPropagation());
+      field.addEventListener("blur", () => finish(true));
+    }
+
+    function openDrawer() { sidebar.classList.add("open"); scrim.classList.add("show"); }
+    function closeDrawer() { sidebar.classList.remove("open"); scrim.classList.remove("show"); }
+    $("menu-btn").addEventListener("click", openDrawer);
+    scrim.addEventListener("click", closeDrawer);
+
+    /* ---------- Chat view ---------- */
+    function showEmpty() {
+      chatBox.innerHTML = '<div id="empty" class="empty"><p class="empty-title">How can I help?</p><p class="empty-sub">Ask TANA anything, or attach a file to get started.</p></div>';
+    }
+
+    function showNoChat() {
+      chatBox.innerHTML = '<div id="empty" class="empty"><p class="empty-title">Start a new chat</p><p class="empty-sub">Create a chat to begin. It will be saved in your history.</p><button type="button" id="empty-new" class="empty-btn">New chat</button></div>';
+      $("empty-new").addEventListener("click", newChat);
+      files = [];
+      renderTray();
+      syncComposer();
+    }
+
+    function syncComposer() {
+      const on = !!active();
+      input.disabled = !on;
+      attachBtn.disabled = !on;
+      input.placeholder = on ? "Ask TANA anything..." : "Create a new chat to start";
+      document.querySelector(".composer").classList.toggle("off", !on);
+      updateSendState();
     }
 
     function hideEmpty() {
-      if (!empty || empty.classList.contains("gone")) return;
-      empty.classList.add("gone");
-      setTimeout(() => empty.remove(), 300);
+      const e = $("empty");
+      if (!e || e.classList.contains("gone")) return;
+      e.classList.add("gone");
+      setTimeout(() => e.remove(), 300);
     }
 
-    function addMessage(text, sender, isError = false) {
+    function scrollToBottom() { chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: "smooth" }); }
+
+    function addMessage(text, sender, opts = {}) {
       hideEmpty();
       const div = document.createElement("div");
-      div.className = `msg ${sender}${isError ? " error" : ""}`;
-      div.textContent = text;
+      div.className = `msg ${sender}${opts.error ? " error" : ""}`;
+      if (text) div.append(text);
+      if (opts.files && opts.files.length) {
+        const wrap = document.createElement("div");
+        wrap.className = "attach-list";
+        opts.files.forEach((f) => {
+          const tag = document.createElement("span");
+          tag.textContent = f.name;
+          wrap.appendChild(tag);
+        });
+        div.appendChild(wrap);
+      }
       chatBox.appendChild(div);
       scrollToBottom();
       return div;
     }
+
+    function openChat(id) {
+      const chat = state.chats.find((c) => c.id === id);
+      state.activeId = chat ? id : null;
+      save();
+      chatBox.innerHTML = "";
+      if (!chat) { showNoChat(); renderList(); return; }
+      files = [];
+      renderTray();
+      syncComposer();
+      chatBox.classList.add("static");
+      if (!chat.messages.length) showEmpty();
+      else chat.messages.forEach((m) =>
+        addMessage(m.text, m.role, { error: m.error, files: (m.files || []).map((name) => ({ name })) }));
+      requestAnimationFrame(() => {
+        chatBox.scrollTop = chatBox.scrollHeight;
+        chatBox.classList.remove("static");
+      });
+      renderList();
+    }
+
+    function newChat() {
+      const cur = active();
+      if (cur && !cur.messages.length) { closeDrawer(); input.focus(); return; } // already on an empty chat
+      const chat = createChat();
+      save();
+      openChat(chat.id);
+      closeDrawer();
+      input.focus();
+    }
+    $("new-chat").addEventListener("click", newChat);
 
     function showTyping() {
       const div = document.createElement("div");
@@ -86,47 +287,126 @@
       setTimeout(() => el.remove(), 180);
     }
 
+    /* ---------- Attachments ---------- */
     function updateSendState() {
-      sendBtn.disabled = busy || !input.value.trim();
+      sendBtn.disabled = busy || !active() || (!input.value.trim() && files.length === 0);
     }
 
+    function renderTray() {
+      tray.innerHTML = "";
+      tray.hidden = files.length === 0;
+      files.forEach((file, i) => {
+        const chip = document.createElement("div");
+        chip.className = "chip";
+        const name = document.createElement("span");
+        name.textContent = file.name;
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "chip-x";
+        x.setAttribute("aria-label", `Remove ${file.name}`);
+        x.textContent = "\u00d7";
+        x.addEventListener("click", () => { files.splice(i, 1); renderTray(); updateSendState(); });
+        chip.append(name, x);
+        tray.appendChild(chip);
+      });
+    }
+
+    function addFiles(picked) {
+      if (!active()) return;
+      for (const file of picked) {
+        if (files.length >= MAX_FILES) {
+          addMessage(`You can attach up to ${MAX_FILES} files.`, "ai", { error: true });
+          break;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          addMessage(`${file.name} is over 8 MB.`, "ai", { error: true });
+          continue;
+        }
+        if (!files.some((f) => f.name === file.name && f.size === file.size)) files.push(file);
+      }
+      renderTray();
+      updateSendState();
+    }
+
+    attachBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => { addFiles(fileInput.files); fileInput.value = ""; });
     input.addEventListener("input", updateSendState);
+
+    let dragDepth = 0;
+    window.addEventListener("dragenter", (e) => {
+      if (!active() || !e.dataTransfer || !e.dataTransfer.types.includes("Files")) return;
+      dragDepth++;
+      document.body.classList.add("dragging");
+    });
+    window.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) document.body.classList.remove("dragging");
+    });
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      document.body.classList.remove("dragging");
+      if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+    });
+
+    /* ---------- Sending ---------- */
+    function finish(chat, typing, text, error) {
+      chat.messages.push({ role: "ai", text, error });
+      chat.updated = Date.now();
+      save();
+      renderList();
+      removeTyping(typing);
+      if (state.activeId === chat.id) addMessage(text, "ai", { error });
+    }
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const message = input.value.trim();
-      if (!message || busy) return;
+      if ((!message && files.length === 0) || busy) return;
 
-      addMessage(message, "user");
+      const chat = active();
+      if (!chat) return;
+      const sending = files.slice();
+      if (!chat.renamed && !chat.messages.length) chat.title = (message || sending[0].name).slice(0, 40);
+      const body = new FormData();
+      body.append("message", message);
+      body.append("history", JSON.stringify(historyFor(chat)));
+      sending.forEach((f) => body.append("files", f));
+
+      chat.messages.push({ role: "user", text: message, files: sending.map((f) => f.name) });
+      chat.updated = Date.now();
+      save();
+      renderList();
+      addMessage(message, "user", { files: sending });
+
       input.value = "";
+      files = [];
+      renderTray();
       busy = true;
       updateSendState();
-
       const typing = showTyping();
 
       try {
-        const res = await fetch("/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message }),
-        });
+        const res = await fetch("/chat", { method: "POST", body });
         const data = await res.json();
-        removeTyping(typing);
-
         if (!res.ok) {
-          addMessage(data.detail || "Something went wrong.", "ai", true);
+          finish(chat, typing, typeof data.detail === "string" ? data.detail : "Something went wrong.", true);
         } else {
-          addMessage(data.reply, "ai");
+          finish(chat, typing, data.reply, false);
         }
       } catch (err) {
-        removeTyping(typing);
-        addMessage("Can't reach the server. Check your connection and try again.", "ai", true);
+        finish(chat, typing, "Can't reach the server. Check your connection and try again.", true);
       } finally {
         busy = false;
         updateSendState();
         input.focus();
       }
     });
+
+    /* ---------- Start ---------- */
+    if (!active()) state.activeId = null;
+    if (active()) openChat(state.activeId); else { showNoChat(); renderList(); }
   </script>
 </body>
 </html>
